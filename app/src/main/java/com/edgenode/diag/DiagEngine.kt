@@ -55,6 +55,14 @@ object DiagEngine {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val downloadClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -146,14 +154,13 @@ object DiagEngine {
                 val code = resp.code
                 val reachable = code in 200..399
                 val level = when {
-                    reachable && ttfb <= 450.0 -> LampLevel.GREEN
-                    reachable && ttfb <= 1100.0 -> LampLevel.YELLOW
-                    code == 403 -> LampLevel.YELLOW
+                    reachable && ttfb <= 800.0 -> LampLevel.GREEN
+                    reachable || code == 403 -> LampLevel.YELLOW
                     else -> LampLevel.RED
                 }
                 val note = when {
                     reachable -> "${ttfb.toInt()} ms"
-                    code == 403 -> "HTTP 403 (${ttfb.toInt()}ms)"
+                    code == 403 -> "HTTP 403 (受限/质询 · ${ttfb.toInt()}ms)"
                     else -> "HTTP $code"
                 }
                 SiteProbeResult(
@@ -175,7 +182,7 @@ object DiagEngine {
         }
     }
 
-    private fun downloadBytes(bytes: Int): Double {
+    private fun downloadBytes(bytes: Int): Pair<Double, String> {
         return try {
             val req = Request.Builder()
                 .url("https://speed.cloudflare.com/__down?bytes=$bytes")
@@ -184,9 +191,9 @@ object DiagEngine {
                 .build()
             val t0 = System.nanoTime()
             var total = 0L
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return 0.0
-                val stream = resp.body?.byteStream() ?: return 0.0
+            downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return 0.0 to "HTTP ${resp.code}"
+                val stream = resp.body?.byteStream() ?: return 0.0 to "空响应体"
                 val buf = ByteArray(32768)
                 while (true) {
                     val n = stream.read(buf)
@@ -195,26 +202,31 @@ object DiagEngine {
                 }
             }
             val dt = max(0.05, (System.nanoTime() - t0) / 1_000_000_000.0)
-            if (total < bytes / 4) 0.0 else round(((total * 8.0) / (dt * 1_000_000.0)) * 100.0) / 100.0
-        } catch (_: Exception) {
-            0.0
+            if (total < bytes / 4) 0.0 to "数据不完整 ($total/$bytes B)"
+            else round(((total * 8.0) / (dt * 1_000_000.0)) * 100.0) / 100.0 to "ok"
+        } catch (e: Exception) {
+            0.0 to (e.message ?: e.javaClass.simpleName)
         }
     }
 
     suspend fun runBandwidthTest(onProgress: (String) -> Unit): BandwidthResult = withContext(Dispatchers.IO) {
         onProgress("正在测代理 500KB 突发带宽...")
-        val s500k = downloadBytes(500_000)
+        val (s500k, err500k) = downloadBytes(500_000)
 
         onProgress("正在测代理 5MB 稳态带宽...")
-        val s5m = downloadBytes(5_000_000)
+        val (s5m, err5m) = downloadBytes(5_000_000)
 
         val effective = if (s5m > 0.0) s5m else s500k
+        val errNote = listOfNotNull(
+            if (s500k <= 0.0) "500K: $err500k" else null,
+            if (s5m <= 0.0) "5M: $err5m" else null
+        ).joinToString("; ")
         val (title, detail) = when {
             effective >= 15.0 -> "极佳 · 4K 秒开 / AI 流畅" to "代理全链路带宽充沛，适合 4K 视频与大文件加载"
             effective >= 5.0 -> "良好 · 1080P 流畅 / 网页秒开" to "日常刷流媒体、AI 对话与网页浏览体验顺畅"
             effective >= 1.5 -> "一般 · 网页与图文可用" to "聊天与图文正常，高清视频可能需缓冲"
-            effective > 0.0 -> "偏慢 · 建议切换节点" to "全链路回源带宽较低，建议在 FlClash 切换其他节点"
-            else -> "失败 · 代理下载中断" to "无法从测速端点拉取数据，请检查节点连通性"
+            effective > 0.0 -> "偏慢 · 建议切换节点" to "全链路回源带宽较低${if (errNote.isNotEmpty()) " ($errNote)" else ""}，建议在 FlClash 切换其他节点"
+            else -> "失败 · 代理下载中断" to "无法从测速端点拉取数据 ($errNote)"
         }
         BandwidthResult(
             speed500kMbps = s500k,
