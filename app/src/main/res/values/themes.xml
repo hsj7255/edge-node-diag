@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.EdgeNodeDiag" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#0D47A1</item>
+        <item name="android:navigationBarColor">#0D47A1</item>
+        <item name="android:colorPrimary">#1565C0</item>
+        <item name="android:windowBackground">#F5F7FA</item>
+    </style>
+</resources>
