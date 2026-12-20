@@ -100,7 +100,14 @@ object DiagEngine {
             val ip = map["ip"].orEmpty()
             val loc = map["loc"].orEmpty().uppercase(Locale.US)
             val colo = map["colo"].orEmpty().uppercase(Locale.US)
-            val warp = map["warp"].orEmpty().lowercase(Locale.US).ifEmpty { "off" }
+            val traceWarp = map["warp"].orEmpty().lowercase(Locale.US).ifEmpty { "off" }
+
+            // 与 PC 端对齐：源站分流下 speed.cloudflare.com 可能直出非 WARP，需再查 ip-api.com 校验真实 WARP 分流出口
+            val warp = if (traceWarp == "on" || traceWarp == "plus") {
+                traceWarp
+            } else {
+                probeWarpViaIpApi() ?: traceWarp
+            }
 
             val warning = when {
                 !vpnOn && loc == "CN" -> "未检测到 VPN 且出口为国内 (CN)，请开启 FlClash 代理后再测"
@@ -123,6 +130,28 @@ object DiagEngine {
                 vpnActive = vpnOn,
                 warningMessage = "出口探测异常：${e.message ?: "超时"}（请检查 FlClash 节点是否可用）"
             )
+        }
+    }
+
+    private fun probeWarpViaIpApi(): String? {
+        return try {
+            val req = Request.Builder()
+                .url("http://ip-api.com/json/?fields=query,countryCode,org")
+                .header("User-Agent", "curl/8.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val raw = resp.body?.string().orEmpty()
+                val json = org.json.JSONObject(raw)
+                val queryIp = json.optString("query", "").trim()
+                val org = json.optString("org", "")
+                val isWarp = org.contains("WARP", ignoreCase = true) ||
+                    queryIp.startsWith("104.28.") ||
+                    queryIp.startsWith("2a09:bac")
+                if (isWarp) "on" else "off"
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
